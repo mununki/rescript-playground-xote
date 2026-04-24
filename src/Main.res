@@ -80,6 +80,35 @@ module Browser = {
     scrollLeft
   }
 
+  let insertTabIndent = (event: Dom.event): option<string> => {
+    ignore(event)
+    let value: Nullable.t<string> = %raw(`
+      (() => {
+        if (event.key !== "Tab") {
+          return null;
+        }
+
+        const target = event.target;
+        if (target == null || typeof target.value !== "string") {
+          return null;
+        }
+
+        event.preventDefault();
+
+        const start = target.selectionStart || 0;
+        const end = target.selectionEnd || start;
+        const nextValue = target.value.slice(0, start) + "\t" + target.value.slice(end);
+        const cursor = start + 1;
+
+        target.value = nextValue;
+        target.setSelectionRange(cursor, cursor);
+
+        return nextValue;
+      })()
+    `)
+    value->Nullable.toOption
+  }
+
   let jsErrorMessage = obj =>
     switch JsExn.message(obj) {
     | Some(message) => message
@@ -820,6 +849,16 @@ module App = {
               onMouseUp={syncEditorState}
               onKeyUp={syncEditorState}
               onFocus={syncEditorState}
+              onKeyDown={event =>
+                switch Browser.insertTabIndent(event) {
+                | Some(nextSource) =>
+                  Signal.set(source, nextSource)
+                  syncEditorState(event)
+                  scheduleUrlSync()
+                  scheduleCompile()
+                | None => ()
+                }
+              }
             />
           </div>
         </div>
