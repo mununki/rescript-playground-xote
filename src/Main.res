@@ -80,44 +80,6 @@ module Browser = {
     scrollLeft
   }
 
-  let eventKey = (event: Dom.event): string => {
-    ignore(event)
-    let key: string = %raw(`event.key`)
-    key
-  }
-
-  let eventMetaKey = (event: Dom.event): bool => {
-    ignore(event)
-    let metaKey: bool = %raw(`event.metaKey`)
-    metaKey
-  }
-
-  let eventCtrlKey = (event: Dom.event): bool => {
-    ignore(event)
-    let ctrlKey: bool = %raw(`event.ctrlKey`)
-    ctrlKey
-  }
-
-  let preventDefault = (event: Dom.event): unit => {
-    ignore(event)
-    let _: unit = %raw(`event.preventDefault()`)
-  }
-
-  let attachScrollHandler = (id: string, handler: Dom.event => unit): unit => {
-    ignore(id)
-    ignore(handler)
-    let _: unit = %raw(`
-      (() => {
-        queueMicrotask(() => {
-          const el = document.getElementById(id);
-          if (el == null) return;
-          el.setAttribute("wrap", "off");
-          el.addEventListener("scroll", event => handler(event));
-        });
-      })()
-    `)
-  }
-
   let jsErrorMessage = obj =>
     switch JsExn.message(obj) {
     | Some(message) => message
@@ -470,6 +432,7 @@ module SettingsPanel = {
     ~switchCompiler: string => unit,
     ~compileNow: unit => unit,
     ~scheduleCompile: unit => unit,
+    ~scheduleUrlSync: unit => unit,
   ) => {
     <div
       class={() =>
@@ -511,6 +474,7 @@ module SettingsPanel = {
           value={ReactiveProp.reactive(moduleSystem)}
           onChange={event => {
             Signal.set(moduleSystem, Browser.eventValue(event))
+            scheduleUrlSync()
             compileNow()
           }}
         >
@@ -526,6 +490,7 @@ module SettingsPanel = {
           spellcheck=false
           onInput={event => {
             Signal.set(warnFlags, Browser.eventValue(event))
+            scheduleUrlSync()
             scheduleCompile()
           }}
         />
@@ -533,6 +498,7 @@ module SettingsPanel = {
           class="secondary-action"
           onClick={_ => {
             Signal.set(warnFlags, CompilerApi.defaultWarnFlags)
+            scheduleUrlSync()
             compileNow()
           }}
         >
@@ -546,6 +512,7 @@ module SettingsPanel = {
           checked={ReactiveProp.reactive(jsxPreserveMode)}
           onChange={event => {
             Signal.set(jsxPreserveMode, Browser.eventChecked(event))
+            scheduleUrlSync()
             compileNow()
           }}
         />
@@ -558,6 +525,7 @@ module SettingsPanel = {
           checked={() => Signal.get(experimentalFeatures)->hasFeature("LetUnwrap")}
           onChange={_ => {
             Signal.update(experimentalFeatures, features => toggleFeature(features, "LetUnwrap"))
+            scheduleUrlSync()
             compileNow()
           }}
         />
@@ -602,16 +570,27 @@ module StatusBadge = {
 module App = {
   @jsx.component
   let make = () => {
+    let requestedCompilerVersion = UrlState.queryCompilerVersion(CompilerApi.defaultCompilerVersion)
+    let initialCompilerVersion = CompilerApi.availableCompilerVersions->Array.some(version =>
+      version.id === requestedCompilerVersion
+    )
+      ? requestedCompilerVersion
+      : CompilerApi.defaultCompilerVersion
+    let initialModuleSystem = UrlState.queryModuleSystem("esmodule")
+    let initialWarnFlags = UrlState.queryWarnFlags(CompilerApi.defaultWarnFlags)
+    let initialJsxPreserveMode = UrlState.queryJsxPreserveMode(false)
+    let initialExperimentalFeatures = UrlState.queryExperimentalFeatures()
+
     let source = Signal.make(defaultSource)
     let activeTab = Signal.make(JavaScript)
     let status = Signal.make(Loading)
     let compilerInfo: Signal.t<option<CompilerApi.info>> = Signal.make(None)
     let compileResult: Signal.t<option<CompilerApi.result>> = Signal.make(None)
-    let compilerVersion = Signal.make(CompilerApi.defaultCompilerVersion)
-    let moduleSystem = Signal.make("esmodule")
-    let warnFlags = Signal.make(CompilerApi.defaultWarnFlags)
-    let jsxPreserveMode = Signal.make(false)
-    let experimentalFeatures: Signal.t<array<string>> = Signal.make([])
+    let compilerVersion = Signal.make(initialCompilerVersion)
+    let moduleSystem = Signal.make(initialModuleSystem)
+    let warnFlags = Signal.make(initialWarnFlags)
+    let jsxPreserveMode = Signal.make(initialJsxPreserveMode)
+    let experimentalFeatures: Signal.t<array<string>> = Signal.make(initialExperimentalFeatures)
     let activeLine = Signal.make(1)
     let editorScrollTop = Signal.make(0)
     let editorScrollLeft = Signal.make(0)
@@ -619,6 +598,10 @@ module App = {
       Computed.make(() => highlightNodes(Signal.get(source))),
     )
     let timerId: ref<option<int>> = ref(None)
+    let urlTimerId: ref<option<int>> = ref(None)
+    let toastTimerId: ref<option<int>> = ref(None)
+    let firstCompilerLoad = ref(true)
+    let shareToast: Signal.t<option<string>> = Signal.make(None)
 
     let syncEditorState = event => {
       Signal.set(editorScrollTop, Browser.eventScrollTop(event))
@@ -666,19 +649,81 @@ module App = {
       timerId := Some(Browser.setTimeout(compileNow, 280))
     }
 
+    let syncUrlNow = () => {
+      UrlState.replaceUrlState(
+        Signal.peek(source),
+        Signal.peek(compilerVersion),
+        Signal.peek(moduleSystem),
+        Signal.peek(warnFlags),
+        Signal.peek(jsxPreserveMode),
+        Signal.peek(experimentalFeatures),
+      )->ignore
+    }
+
+    let scheduleUrlSync = () => {
+      switch urlTimerId.contents {
+      | Some(id) => Browser.clearTimeout(id)
+      | None => ()
+      }
+      urlTimerId := Some(Browser.setTimeout(syncUrlNow, 360))
+    }
+
+    let showToast = message => {
+      switch toastTimerId.contents {
+      | Some(id) => Browser.clearTimeout(id)
+      | None => ()
+      }
+      Signal.set(shareToast, Some(message))
+      toastTimerId := Some(Browser.setTimeout(() => Signal.set(shareToast, None), 1800))
+    }
+
+    let shareCurrentUrl = () => {
+      switch urlTimerId.contents {
+      | Some(id) => Browser.clearTimeout(id)
+      | None => ()
+      }
+
+      let share = async () => {
+        try {
+          let _ = await UrlState.copyUrlState(
+            Signal.peek(source),
+            Signal.peek(compilerVersion),
+            Signal.peek(moduleSystem),
+            Signal.peek(warnFlags),
+            Signal.peek(jsxPreserveMode),
+            Signal.peek(experimentalFeatures),
+          )
+          showToast("Link copied")
+        } catch {
+        | JsExn(_) => showToast("Could not copy link")
+        | _ => showToast("Could not copy link")
+        }
+      }
+
+      share()->ignore
+    }
+
     let loadCompiler = (version, compileAfterLoad) => {
       let load = async () => {
         try {
           Signal.set(status, Loading)
           Signal.set(compileResult, None)
           let info = await CompilerApi.init(version)
+          let useInitialSettings = firstCompilerLoad.contents
+          firstCompilerLoad := false
           Signal.set(compilerInfo, Some(info))
           Signal.set(compilerVersion, info.bundleId)
-          Signal.set(moduleSystem, info.moduleSystem)
-          Signal.set(warnFlags, info.warnFlags)
-          Signal.set(jsxPreserveMode, info.jsxPreserveMode)
-          Signal.set(experimentalFeatures, info.experimentalFeatures)
+          Signal.set(moduleSystem, useInitialSettings ? initialModuleSystem : info.moduleSystem)
+          Signal.set(warnFlags, useInitialSettings ? initialWarnFlags : info.warnFlags)
+          Signal.set(jsxPreserveMode, useInitialSettings ? initialJsxPreserveMode : info.jsxPreserveMode)
+          Signal.set(
+            experimentalFeatures,
+            useInitialSettings ? initialExperimentalFeatures : info.experimentalFeatures,
+          )
           Signal.set(status, Ready)
+          if !useInitialSettings {
+            scheduleUrlSync()
+          }
           if compileAfterLoad {
             compileNow()
           }
@@ -694,15 +739,16 @@ module App = {
     let switchCompiler = version => loadCompiler(version, true)
 
     Effect.run(() => {
-      loadCompiler(Signal.peek(compilerVersion), true)
-      None
-    })
+      let start = async () => {
+        let initialSource = await UrlState.initialSource(defaultSource)
+        Signal.set(source, initialSource)
+        Signal.set(activeLine, 1)
+        Signal.set(editorScrollTop, 0)
+        Signal.set(editorScrollLeft, 0)
+        loadCompiler(Signal.peek(compilerVersion), true)
+      }
 
-    Effect.run(() => {
-      Browser.attachScrollHandler("source-editor", event => {
-        Signal.set(editorScrollTop, Browser.eventScrollTop(event))
-        Signal.set(editorScrollLeft, Browser.eventScrollLeft(event))
-      })
+      start()->ignore
       None
     })
 
@@ -718,9 +764,6 @@ module App = {
           <div class="column-header">
             <h2> {Node.text("Source")} </h2>
             <div class="actions">
-              <button class="primary-action" onClick={_ => compileNow()}>
-                {Node.text("Compile")}
-              </button>
               <button
                 class="secondary-action"
                 onClick={_ => {
@@ -728,10 +771,14 @@ module App = {
                   Signal.set(activeLine, 1)
                   Signal.set(editorScrollTop, 0)
                   Signal.set(editorScrollLeft, 0)
+                  scheduleUrlSync()
                   scheduleCompile()
                 }}
               >
                 {Node.text("Reset")}
+              </button>
+              <button class="secondary-action" onClick={_ => shareCurrentUrl()}>
+                {Node.text("Share")}
               </button>
             </div>
           </div>
@@ -757,23 +804,22 @@ module App = {
               id="source-editor"
               class="editor"
               value={ReactiveProp.reactive(source)}
+              wrap="off"
               spellcheck=false
+              onScroll={event => {
+                Signal.set(editorScrollTop, Browser.eventScrollTop(event))
+                Signal.set(editorScrollLeft, Browser.eventScrollLeft(event))
+              }}
               onInput={event => {
                 Signal.set(source, Browser.eventValue(event))
                 syncEditorState(event)
+                scheduleUrlSync()
                 scheduleCompile()
               }}
               onClick={syncEditorState}
               onMouseUp={syncEditorState}
               onKeyUp={syncEditorState}
               onFocus={syncEditorState}
-              onKeyDown={event => {
-                if Browser.eventKey(event) === "Enter" &&
-                  (Browser.eventMetaKey(event) || Browser.eventCtrlKey(event)) {
-                  Browser.preventDefault(event)
-                  compileNow()
-                }
-              }}
             />
           </div>
         </div>
@@ -808,9 +854,24 @@ module App = {
             switchCompiler
             compileNow
             scheduleCompile
+            scheduleUrlSync
           />
         </div>
       </section>
+      <div
+        class={() =>
+          switch Signal.get(shareToast) {
+          | Some(_) => "toast toast-visible"
+          | None => "toast"
+          }}
+      >
+        {Node.signalText(() =>
+          switch Signal.get(shareToast) {
+          | Some(message) => message
+          | None => ""
+          }
+        )}
+      </div>
     </main>
   }
 }

@@ -1,0 +1,138 @@
+--- a/src/Node.res
++++ b/src/Node.res
+@@ -315,10 +315,11 @@
+         }
+         let owner = createOwner()
+         setOwner(el, owner)
++
++        let shouldSetAttrAfterChildren = ((key, _value)) => tag == "select" && key == "value"
+ 
+         runWithOwner(owner, () => {
+-          /* Set attributes */
+-          attrs->Array.forEach(((key, value)) => {
++          let setAttr = ((key, value)) => {
+             switch value {
+             | Static(v) => DOM.setAttrOrProp(el, key, v)
+             | SignalValue(signal) => {
+@@ -341,7 +342,12 @@
+                 addDisposer(owner, disposer)
+               }
+             }
+-          })
++          }
++
++          /* Set attributes */
++          attrs
++          ->Array.filter(attr => !shouldSetAttrAfterChildren(attr))
++          ->Array.forEach(setAttr)
+ 
+           /* Attach event listeners */
+           events->Array.forEach(((eventName, handler)) => {
+@@ -353,6 +359,10 @@
+             let childEl = render(child)
+             el->DOM.appendChild(childEl)
+           })
++
++          attrs
++          ->Array.filter(shouldSetAttrAfterChildren)
++          ->Array.forEach(setAttr)
+         })
+ 
+         el
+--- a/src/Node.res.mjs
++++ b/src/Node.res.mjs
+@@ -201,8 +201,15 @@
+         computeds: []
+       };
+       setOwner(el, owner);
++      let shouldSetAttrAfterChildren = param => {
++        if (tag === "select") {
++          return param[0] === "value";
++        } else {
++          return false;
++        }
++      };
+       runWithOwner(owner, () => {
+-        attrs.forEach(param => {
++        let setAttr = param => {
+           let value = param[1];
+           let key = param[0];
+           switch (value.TAG) {
+@@ -222,7 +229,8 @@
+               }, undefined);
+               return addDisposer(owner, disposer$1);
+           }
+-        });
++        };
++        attrs.filter(attr => !shouldSetAttrAfterChildren(attr)).forEach(setAttr);
+         events.forEach(param => {
+           el.addEventListener(param[0], param[1]);
+         });
+@@ -230,6 +238,7 @@
+           let childEl = render(child);
+           el.appendChild(childEl);
+         });
++        attrs.filter(shouldSetAttrAfterChildren).forEach(setAttr);
+       });
+       return el;
+     case "Text" :
+--- a/src/XoteJSX.res
++++ b/src/XoteJSX.res
+@@ -57,6 +57,7 @@
+     'name,
+     'value,
+     'placeholder,
++    'wrap,
+     'min,
+     'max,
+     'step,
+@@ -99,6 +100,7 @@
+     name?: 'name,
+     value?: 'value,
+     placeholder?: 'placeholder,
++    wrap?: 'wrap,
+     disabled?: 'disabled,
+     checked?: 'checked,
+     required?: 'required,
+@@ -144,6 +146,7 @@
+     /* Event handlers */
+     onClick?: Dom.event => unit,
+     onInput?: Dom.event => unit,
++    onScroll?: Dom.event => unit,
+     onChange?: Dom.event => unit,
+     onSubmit?: Dom.event => unit,
+     onFocus?: Dom.event => unit,
+@@ -257,6 +260,7 @@
+     addAttr(attrs, props.name, "name", convertAttrValue)
+     addAttr(attrs, props.value, "value", convertAttrValue)
+     addAttr(attrs, props.placeholder, "placeholder", convertAttrValue)
++    addAttr(attrs, props.wrap, "wrap", convertAttrValue)
+     addAttr(attrs, props.disabled, "disabled", convertBoolAttrValue)
+     addAttr(attrs, props.checked, "checked", convertBoolAttrValue)
+     addAttr(attrs, props.required, "required", convertBoolAttrValue)
+@@ -332,6 +336,7 @@
+ 
+     addEvent(events, props.onClick, "click")
+     addEvent(events, props.onInput, "input")
++    addEvent(events, props.onScroll, "scroll")
+     addEvent(events, props.onChange, "change")
+     addEvent(events, props.onSubmit, "submit")
+     addEvent(events, props.onFocus, "focus")
+--- a/src/XoteJSX.res.mjs
++++ b/src/XoteJSX.res.mjs
+@@ -115,6 +115,7 @@
+   addAttr(attrs, props.name, "name", convertAttrValue);
+   addAttr(attrs, props.value, "value", convertAttrValue);
+   addAttr(attrs, props.placeholder, "placeholder", convertAttrValue);
++  addAttr(attrs, props.wrap, "wrap", convertAttrValue);
+   addAttr(attrs, props.disabled, "disabled", convertBoolAttrValue);
+   addAttr(attrs, props.checked, "checked", convertBoolAttrValue);
+   addAttr(attrs, props.required, "required", convertBoolAttrValue);
+@@ -173,6 +174,7 @@
+   let events = [];
+   addEvent(events, props.onClick, "click");
+   addEvent(events, props.onInput, "input");
++  addEvent(events, props.onScroll, "scroll");
+   addEvent(events, props.onChange, "change");
+   addEvent(events, props.onSubmit, "submit");
+   addEvent(events, props.onFocus, "focus");

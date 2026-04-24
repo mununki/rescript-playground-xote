@@ -6,6 +6,12 @@ The app loads a vendored js_of_ocaml compiler bundle in the browser. Type ReScri
 source on the left, then inspect compiler output tabs for parsetree, typedtree,
 lambda, lam, and JavaScript.
 
+Playground state is shareable through URL query parameters. Source code is encoded
+in `code`; compiler settings use parameters such as `version` and `module`. If
+`version` is absent, the app uses the latest stable vendored compiler, `v12.2.0`.
+Oversized shared code is ignored: `code` is capped at 300KB encoded and 200KB
+decoded source.
+
 ## Development
 
 ```sh

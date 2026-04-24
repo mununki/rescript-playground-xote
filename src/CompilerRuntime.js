@@ -6,7 +6,7 @@ const loadedLibrariesByVersion = new Map();
 let activeLibraryVersion = null;
 
 export const defaultWarnFlags = "+a-4-9-20-40-41-42-50-61-102-109";
-export const defaultCompilerVersion = "v13.0.0-alpha.3";
+export const defaultCompilerVersion = "v12.2.0";
 export const availableCompilerVersions = [
   { id: "v13.0.0-alpha.3", label: "13.0.0-alpha.3" },
   { id: "v12.2.0", label: "12.2.0" }

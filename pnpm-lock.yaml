@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  xote@6.1.1:
+    hash: f0870bfcc67bfe40ec8cf78945624ee22dc6eb5e14a46c203c340d9ac7a8ab43
+    path: patches/xote@6.1.1.patch
+
 importers:
 
   .:
@@ -19,7 +24,7 @@ importers:
         version: 7.3.2
       xote:
         specifier: ^6.1.0
-        version: 6.1.1
+        version: 6.1.1(patch_hash=f0870bfcc67bfe40ec8cf78945624ee22dc6eb5e14a46c203c340d9ac7a8ab43)
 
 packages:
 
@@ -735,6 +740,6 @@ snapshots:
     optionalDependencies:
       fsevents: 2.3.3
 
-  xote@6.1.1:
+  xote@6.1.1(patch_hash=f0870bfcc67bfe40ec8cf78945624ee22dc6eb5e14a46c203c340d9ac7a8ab43):
     dependencies:
       rescript-signals: 3.1.1

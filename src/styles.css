@@ -183,6 +183,7 @@ button {
 .actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -509,6 +510,36 @@ input[type="checkbox"] {
   display: none;
 }
 
+.toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 20;
+  max-width: min(320px, calc(100vw - 32px));
+  min-height: 38px;
+  display: inline-flex;
+  align-items: center;
+  padding: 9px 13px;
+  border: 1px solid rgba(56, 139, 114, 0.45);
+  border-radius: 4px;
+  color: var(--playground-text-primary);
+  background: #171a31;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32);
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+
+.toast-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
 .editor::-webkit-scrollbar,
 .output::-webkit-scrollbar,
 .problems-output::-webkit-scrollbar,
@@ -588,5 +619,10 @@ input[type="checkbox"] {
 
   .settings-section {
     grid-template-columns: 1fr;
+  }
+
+  .toast {
+    right: 16px;
+    bottom: 16px;
   }
 }
