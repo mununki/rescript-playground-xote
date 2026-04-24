@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+
+# ReScript build artifacts
+lib/
+*.ast
+*.cmi
+*.cmj
+*.cmt
+*.cmti
+*.res.mjs
+*.bs.js
+
+# Vite / Cloudflare Pages output
+dist/
+.vite/
+.wrangler/
+
+# Local environment
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS / editor noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
