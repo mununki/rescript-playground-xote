@@ -12,6 +12,11 @@ type compilerStatus =
   | Compiling
   | Failed(string)
 
+type sourcePosition = {
+  line: int,
+  col: int,
+}
+
 let tabs: array<tab> = [Parsetree, Typedtree, Lambda, Lam, JavaScript, Settings]
 
 let defaultSource = `type person = {
@@ -78,6 +83,43 @@ module Browser = {
     ignore(event)
     let scrollLeft: int = %raw(`Math.round(event.target.scrollLeft || 0)`)
     scrollLeft
+  }
+
+  let scrollDebugSpanIntoView = (spanId: string): unit => {
+    ignore(spanId)
+    %raw(`
+      window.requestAnimationFrame(() => {
+        const output = document.getElementById("debug-output");
+        const target = document.getElementById(spanId);
+        if (output == null || target == null) {
+          return;
+        }
+
+        const outputRect = output.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const targetTop = targetRect.top - outputRect.top + output.scrollTop;
+        const targetBottom = targetTop + targetRect.height;
+        const visibleTop = output.scrollTop;
+        const visibleBottom = visibleTop + output.clientHeight;
+        const targetCenter = targetTop + targetRect.height / 2;
+        const visibleCenter = visibleTop + output.clientHeight / 2;
+        const centerTolerance = Math.max(18, output.clientHeight * 0.08);
+        const maxScrollTop = Math.max(0, output.scrollHeight - output.clientHeight);
+
+        if (
+          targetTop >= visibleTop &&
+          targetBottom <= visibleBottom &&
+          Math.abs(targetCenter - visibleCenter) <= centerTolerance
+        ) {
+          return;
+        }
+
+        output.scrollTo({
+          top: Math.max(0, Math.min(maxScrollTop, targetCenter - output.clientHeight / 2)),
+          behavior: "smooth",
+        });
+      })
+    `)
   }
 
   let insertTabIndent = (event: Dom.event): option<string> => {
@@ -151,6 +193,118 @@ let resultSummary = (result: option<CompilerApi.result>) =>
   | Some(result) => result.message
   }
 
+let artifactForTab = tab =>
+  switch tab {
+  | Parsetree => Some("parsetree")
+  | Typedtree => Some("typedtree")
+  | Lambda => Some("lambda")
+  | Lam => Some("lam")
+  | JavaScript | Settings => None
+  }
+
+let positionLessOrEqual = (left: sourcePosition, right: sourcePosition) =>
+  left.line < right.line || (left.line === right.line && left.col <= right.col)
+
+let positionGreaterOrEqual = (left: sourcePosition, right: sourcePosition) =>
+  left.line > right.line || (left.line === right.line && left.col >= right.col)
+
+let spanContainsPosition = (span: CompilerApi.debugSpan, position: sourcePosition) => {
+  let start = {line: span.source.startLine, col: span.source.startCol}
+  let end_ = {line: span.source.endLine, col: span.source.endCol}
+  positionGreaterOrEqual(position, start) && positionLessOrEqual(position, end_)
+}
+
+let spanSize = (span: CompilerApi.debugSpan) => {
+  let lineSize = span.source.endLine - span.source.startLine
+  let colSize = span.source.endCol - span.source.startCol
+  lineSize * 100000 + colSize
+}
+
+let findBestDebugSpan = (
+  result: option<CompilerApi.result>,
+  activeTab: tab,
+  hoveredPosition: option<sourcePosition>,
+): option<CompilerApi.debugSpan> =>
+  switch (result, artifactForTab(activeTab), hoveredPosition) {
+  | (Some({ok: true, debugSpans}), Some(artifact), Some(position)) =>
+    let best: ref<option<CompilerApi.debugSpan>> = ref(None)
+    debugSpans->Array.forEach(span => {
+      if span.artifact === artifact && spanContainsPosition(span, position) {
+        switch best.contents {
+        | Some(current) if spanSize(current) <= spanSize(span) => ()
+        | _ => best := Some(span)
+        }
+      }
+    })
+    best.contents
+  | _ => None
+  }
+
+let spanForOutputLine = (
+  spans: array<CompilerApi.debugSpan>,
+  artifact: string,
+  lineNumber: int,
+): option<CompilerApi.debugSpan> => {
+  let found: ref<option<CompilerApi.debugSpan>> = ref(None)
+  spans->Array.forEach(span => {
+    if span.artifact === artifact && span.output.startLine === lineNumber {
+      switch found.contents {
+      | Some(_) => ()
+      | None => found := Some(span)
+      }
+    }
+  })
+  found.contents
+}
+
+let outputLineClass = (lineSpan: option<CompilerApi.debugSpan>, activeOnLine: bool) =>
+  switch (lineSpan, activeOnLine) {
+  | (Some(_), true) =>
+    "output-line output-line-mapped output-line-active"
+  | (Some(_), _) => "output-line output-line-mapped"
+  | (None, _) => "output-line"
+  }
+
+let renderOutputNodes = (
+  result: option<CompilerApi.result>,
+  activeTab: tab,
+  activeSpan: option<CompilerApi.debugSpan>,
+): array<Node.node> => {
+  let output = selectedOutput(result, activeTab)
+  let lines = output->String.split("\n")
+  let artifact = artifactForTab(activeTab)
+  let spans = switch result {
+  | Some({debugSpans}) => debugSpans
+  | None => []
+  }
+
+  lines->Array.mapWithIndex((line, index) => {
+    let lineNumber = index + 1
+    let lineSpan = switch artifact {
+    | Some(artifact) => spanForOutputLine(spans, artifact, lineNumber)
+    | None => None
+    }
+    let activeOnLine = switch (artifact, activeSpan) {
+    | (Some(artifact), Some(span)) =>
+      span.artifact === artifact && span.output.startLine === lineNumber
+    | _ => false
+    }
+    let lineId = switch lineSpan {
+    | _ if activeOnLine =>
+      switch activeSpan {
+      | Some(span) => span.id
+      | None => `${tabLabel(activeTab)}-output-line-${lineNumber->Int.toString}`
+      }
+    | Some(span) => span.id
+    | None => `${tabLabel(activeTab)}-output-line-${lineNumber->Int.toString}`
+    }
+
+    <span id=lineId class={outputLineClass(lineSpan, activeOnLine)}>
+      {Node.text(line === "" ? " " : line)}
+    </span>
+  })
+}
+
 let lineNumbersText = source => {
   let lineCount = source->String.split("\n")->Array.length
   Array.make(~length=lineCount, 0)
@@ -158,7 +312,7 @@ let lineNumbersText = source => {
   ->Array.join("\n")
 }
 
-let cursorLineForOffset = (source, offset) => {
+let cursorPositionForOffset = (source, offset): sourcePosition => {
   let sourceLength = String.length(source)
   let boundedOffset = if offset < 0 {
     0
@@ -168,10 +322,16 @@ let cursorLineForOffset = (source, offset) => {
     offset
   }
 
-  source
-  ->String.slice(~start=0, ~end=boundedOffset)
-  ->String.split("\n")
-  ->Array.length
+  let rec walk = (index, line, col) =>
+    if index >= boundedOffset {
+      {line, col}
+    } else if source->String.charAt(index) === "\n" {
+      walk(index + 1, line + 1, 0)
+    } else {
+      walk(index + 1, line, col + 1)
+    }
+
+  walk(0, 1, 0)
 }
 
 let editorShellStyle = (activeLine, scrollTop, scrollLeft) => {
@@ -615,6 +775,7 @@ module App = {
     let status = Signal.make(Loading)
     let compilerInfo: Signal.t<option<CompilerApi.info>> = Signal.make(None)
     let compileResult: Signal.t<option<CompilerApi.result>> = Signal.make(None)
+    let cursorSourcePosition: Signal.t<option<sourcePosition>> = Signal.make(Some({line: 1, col: 0}))
     let compilerVersion = Signal.make(initialCompilerVersion)
     let moduleSystem = Signal.make(initialModuleSystem)
     let warnFlags = Signal.make(initialWarnFlags)
@@ -626,6 +787,24 @@ module App = {
     let highlightedSource: Signal.t<array<Node.node>> = Obj.magic(
       Computed.make(() => highlightNodes(Signal.get(source))),
     )
+    let activeOutputSpan: Signal.t<option<CompilerApi.debugSpan>> = Obj.magic(
+      Computed.make(() =>
+        findBestDebugSpan(
+          Signal.get(compileResult),
+          Signal.get(activeTab),
+          Signal.get(cursorSourcePosition),
+        )
+      ),
+    )
+    let outputNodes: Signal.t<array<Node.node>> = Obj.magic(
+      Computed.make(() =>
+        renderOutputNodes(
+          Signal.get(compileResult),
+          Signal.get(activeTab),
+          Signal.get(activeOutputSpan),
+        )
+      ),
+    )
     let timerId: ref<option<int>> = ref(None)
     let urlTimerId: ref<option<int>> = ref(None)
     let toastTimerId: ref<option<int>> = ref(None)
@@ -633,12 +812,12 @@ module App = {
     let shareToast: Signal.t<option<string>> = Signal.make(None)
 
     let syncEditorState = event => {
+      let currentSource = Browser.eventValue(event)
+      let cursorPosition = cursorPositionForOffset(currentSource, Browser.eventSelectionStart(event))
       Signal.set(editorScrollTop, Browser.eventScrollTop(event))
       Signal.set(editorScrollLeft, Browser.eventScrollLeft(event))
-      Signal.set(
-        activeLine,
-        cursorLineForOffset(Browser.eventValue(event), Browser.eventSelectionStart(event)),
-      )
+      Signal.set(activeLine, cursorPosition.line)
+      Signal.set(cursorSourcePosition, Some(cursorPosition))
     }
 
     let currentConfig = (): CompilerApi.config => {
@@ -772,12 +951,21 @@ module App = {
         let initialSource = await UrlState.initialSource(defaultSource)
         Signal.set(source, initialSource)
         Signal.set(activeLine, 1)
+        Signal.set(cursorSourcePosition, Some({line: 1, col: 0}))
         Signal.set(editorScrollTop, 0)
         Signal.set(editorScrollLeft, 0)
         loadCompiler(Signal.peek(compilerVersion), true)
       }
 
       start()->ignore
+      None
+    })
+
+    Effect.run(() => {
+      switch Signal.get(activeOutputSpan) {
+      | Some(span) => Browser.scrollDebugSpanIntoView(span.id)
+      | None => ()
+      }
       None
     })
 
@@ -798,6 +986,7 @@ module App = {
                 onClick={_ => {
                   Signal.set(source, defaultSource)
                   Signal.set(activeLine, 1)
+                  Signal.set(cursorSourcePosition, Some({line: 1, col: 0}))
                   Signal.set(editorScrollTop, 0)
                   Signal.set(editorScrollLeft, 0)
                   scheduleUrlSync()
@@ -877,8 +1066,8 @@ module App = {
             <div class="result-meta">
               {Node.signalText(() => resultSummary(Signal.get(compileResult)))}
             </div>
-            <pre class="output">
-              {Node.signalText(() => selectedOutput(Signal.get(compileResult), Signal.get(activeTab)))}
+            <pre id="debug-output" class="output">
+              {Node.signalFragment(outputNodes)}
             </pre>
             <Problems compileResult />
           </div>

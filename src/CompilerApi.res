@@ -22,6 +22,21 @@ type compilerVersion = {
   label: string,
 }
 
+type debugRange = {
+  startLine: int,
+  startCol: int,
+  endLine: int,
+  endCol: int,
+}
+
+type debugSpan = {
+  id: string,
+  artifact: string,
+  kind: string,
+  source: debugRange,
+  output: debugRange,
+}
+
 type result = {
   ok: bool,
   kind: string,
@@ -31,6 +46,7 @@ type result = {
   @as("lambda")
   lambda_: string,
   lam: string,
+  debugSpans: array<debugSpan>,
   errors: array<string>,
   warnings: array<string>,
   message: string,

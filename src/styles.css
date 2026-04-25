@@ -424,6 +424,20 @@ button {
   background: var(--playground-panel);
 }
 
+.output-line {
+  display: block;
+  min-height: 1.55em;
+  padding: 0 4px;
+  margin: 0 -4px;
+  border-radius: 3px;
+}
+
+.output-line-active {
+  color: var(--white);
+  background: rgba(34, 88, 195, 0.28);
+  box-shadow: inset 3px 0 0 var(--sky-70);
+}
+
 .problems {
   min-height: 0;
   display: grid;
