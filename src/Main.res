@@ -89,15 +89,16 @@ module Browser = {
     ignore(spanId)
     %raw(`
       window.requestAnimationFrame(() => {
-        const output = document.getElementById("debug-output");
+        const output = document.getElementById("debug-cursor");
+        const render = document.getElementById("debug-output");
         const target = document.getElementById(spanId);
-        if (output == null || target == null) {
+        if (output == null || render == null || target == null) {
           return;
         }
 
-        const outputRect = output.getBoundingClientRect();
+        const outputRect = render.getBoundingClientRect();
         const targetRect = target.getBoundingClientRect();
-        const targetTop = targetRect.top - outputRect.top + output.scrollTop;
+        const targetTop = targetRect.top - outputRect.top;
         const targetBottom = targetTop + targetRect.height;
         const visibleTop = output.scrollTop;
         const visibleBottom = visibleTop + output.clientHeight;
@@ -118,6 +119,40 @@ module Browser = {
           top: Math.max(0, Math.min(maxScrollTop, targetCenter - output.clientHeight / 2)),
           behavior: "smooth",
         });
+      })
+    `)
+  }
+
+  let focusSourcePosition = (source: string, position: sourcePosition): unit => {
+    ignore(source)
+    ignore(position)
+    %raw(`
+      window.requestAnimationFrame(() => {
+        const editor = document.getElementById("source-editor");
+        if (editor == null || typeof editor.setSelectionRange !== "function") {
+          return;
+        }
+
+        const lines = source.split("\n");
+        const line = Math.max(1, Math.min(position.line || 1, Math.max(lines.length, 1)));
+        const lineIndex = line - 1;
+        const lineText = lines[lineIndex] || "";
+        const col = Math.max(0, Math.min(position.col || 0, lineText.length));
+        let offset = 0;
+        for (let index = 0; index < lineIndex; index += 1) {
+          offset += (lines[index] || "").length + 1;
+        }
+        offset += col;
+
+        editor.setSelectionRange(offset, offset);
+
+        const styles = window.getComputedStyle(editor);
+        const lineHeight = Number.parseFloat(styles.lineHeight) || 22;
+        const paddingTop = Number.parseFloat(styles.paddingTop) || 0;
+        const targetCenter = paddingTop + (line - 1) * lineHeight + lineHeight / 2;
+        const maxScrollTop = Math.max(0, editor.scrollHeight - editor.clientHeight);
+        const top = Math.max(0, Math.min(maxScrollTop, targetCenter - editor.clientHeight / 2));
+        editor.scrollTo({top, behavior: "smooth"});
       })
     `)
   }
@@ -149,6 +184,65 @@ module Browser = {
       })()
     `)
     value->Nullable.toOption
+  }
+
+  let preventOutputEdit = (event: Dom.event): unit => {
+    ignore(event)
+    %raw(`
+      (() => {
+        const key = event.key || "";
+        const editableShortcut =
+          (event.metaKey || event.ctrlKey) &&
+          ["x", "v", "z", "y"].includes(key.toLowerCase());
+        const navigationKey = [
+          "ArrowLeft",
+          "ArrowRight",
+          "ArrowUp",
+          "ArrowDown",
+          "Home",
+          "End",
+          "PageUp",
+          "PageDown",
+          "Escape",
+        ].includes(key);
+        const selectionShortcut =
+          (event.metaKey || event.ctrlKey) &&
+          ["a", "c", "f"].includes(key.toLowerCase());
+        const printableKey = key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey;
+        const editingKey = [
+          "Backspace",
+          "Delete",
+          "Enter",
+          "Tab",
+        ].includes(key);
+
+        if (editableShortcut || editingKey || printableKey) {
+          event.preventDefault();
+        } else if (!navigationKey && !selectionShortcut && key === " ") {
+          event.preventDefault();
+        }
+      })()
+    `)
+  }
+
+  let restoreEventValue = (event: Dom.event, value: string): unit => {
+    ignore(event)
+    ignore(value)
+    %raw(`
+      (() => {
+        const target = event.target;
+        if (target == null || typeof target.value !== "string") {
+          return;
+        }
+
+        const start = target.selectionStart || 0;
+        const end = target.selectionEnd || start;
+        target.value = value;
+        const boundedStart = Math.max(0, Math.min(start, value.length));
+        const boundedEnd = Math.max(0, Math.min(end, value.length));
+        target.setSelectionRange(boundedStart, boundedEnd);
+      })()
+    `)
   }
 
   let jsErrorMessage = obj =>
@@ -220,6 +314,21 @@ let spanSize = (span: CompilerApi.debugSpan) => {
   lineSize * 100000 + colSize
 }
 
+let outputSpanSize = (span: CompilerApi.debugSpan) => {
+  let lineSize = span.output.endLine - span.output.startLine
+  let colSize = span.output.endCol - span.output.startCol
+  lineSize * 100000 + colSize
+}
+
+let spanContainsOutputPosition = (span: CompilerApi.debugSpan, position: sourcePosition) => {
+  let start = {line: span.output.startLine, col: span.output.startCol}
+  let end_ = {line: span.output.endLine, col: span.output.endCol}
+  positionGreaterOrEqual(position, start) && positionLessOrEqual(position, end_)
+}
+
+let spanContainsOutputLine = (span: CompilerApi.debugSpan, lineNumber: int) =>
+  span.output.startLine <= lineNumber && span.output.endLine >= lineNumber
+
 let findBestDebugSpan = (
   result: option<CompilerApi.result>,
   activeTab: tab,
@@ -239,6 +348,55 @@ let findBestDebugSpan = (
     best.contents
   | _ => None
   }
+
+let findBestOutputSpan = (
+  spans: array<CompilerApi.debugSpan>,
+  artifact: string,
+  position: sourcePosition,
+): option<CompilerApi.debugSpan> => {
+  let best: ref<option<CompilerApi.debugSpan>> = ref(None)
+  spans->Array.forEach(span => {
+    if span.artifact === artifact && spanContainsOutputPosition(span, position) {
+      switch best.contents {
+      | Some(current) if outputSpanSize(current) <= outputSpanSize(span) => ()
+      | _ => best := Some(span)
+      }
+    }
+  })
+  switch best.contents {
+  | Some(_) => ()
+  | None =>
+    spans->Array.forEach(span => {
+      if span.artifact === artifact && spanContainsOutputLine(span, position.line) {
+        switch best.contents {
+        | Some(current) if outputSpanSize(current) <= outputSpanSize(span) => ()
+        | _ => best := Some(span)
+        }
+      }
+    })
+  }
+  switch best.contents {
+  | Some(_) => ()
+  | None =>
+    let nearestDistance = ref(2147483647)
+    spans->Array.forEach(span => {
+      if span.artifact === artifact {
+        let distance = if position.line < span.output.startLine {
+          span.output.startLine - position.line
+        } else if position.line > span.output.endLine {
+          position.line - span.output.endLine
+        } else {
+          0
+        }
+        if distance < nearestDistance.contents {
+          nearestDistance := distance
+          best := Some(span)
+        }
+      }
+    })
+  }
+  best.contents
+}
 
 let spanForOutputLine = (
   spans: array<CompilerApi.debugSpan>,
@@ -339,6 +497,9 @@ let editorShellStyle = (activeLine, scrollTop, scrollLeft) => {
   let activeLineTop = 18 + activeLineIndex * 22 - scrollTop
   `--active-line-top: ${activeLineTop->Int.toString}px; --editor-scroll-y: -${scrollTop->Int.toString}px; --editor-scroll-x: -${scrollLeft->Int.toString}px;`
 }
+
+let outputShellStyle = (scrollTop, scrollLeft) =>
+  `--output-scroll-y: -${scrollTop->Int.toString}px; --output-scroll-x: -${scrollLeft->Int.toString}px;`
 
 type tokenKind =
   | TokenPlain
@@ -784,6 +945,8 @@ module App = {
     let activeLine = Signal.make(1)
     let editorScrollTop = Signal.make(0)
     let editorScrollLeft = Signal.make(0)
+    let outputScrollTop = Signal.make(0)
+    let outputScrollLeft = Signal.make(0)
     let highlightedSource: Signal.t<array<Node.node>> = Obj.magic(
       Computed.make(() => highlightNodes(Signal.get(source))),
     )
@@ -795,6 +958,9 @@ module App = {
           Signal.get(cursorSourcePosition),
         )
       ),
+    )
+    let outputText: Signal.t<string> = Obj.magic(
+      Computed.make(() => selectedOutput(Signal.get(compileResult), Signal.get(activeTab))),
     )
     let outputNodes: Signal.t<array<Node.node>> = Obj.magic(
       Computed.make(() =>
@@ -810,6 +976,7 @@ module App = {
     let toastTimerId: ref<option<int>> = ref(None)
     let firstCompilerLoad = ref(true)
     let shareToast: Signal.t<option<string>> = Signal.make(None)
+    let suppressedOutputScrolls = ref(0)
 
     let syncEditorState = event => {
       let currentSource = Browser.eventValue(event)
@@ -818,6 +985,29 @@ module App = {
       Signal.set(editorScrollLeft, Browser.eventScrollLeft(event))
       Signal.set(activeLine, cursorPosition.line)
       Signal.set(cursorSourcePosition, Some(cursorPosition))
+    }
+
+    let focusSourceFromOutputEvent = event => {
+      let outputPosition = cursorPositionForOffset(
+        Signal.peek(outputText),
+        Browser.eventSelectionStart(event),
+      )
+      switch (
+        Signal.peek(compileResult),
+        artifactForTab(Signal.peek(activeTab)),
+      ) {
+      | (Some({ok: true, debugSpans}), Some(artifact)) =>
+        switch findBestOutputSpan(debugSpans, artifact, outputPosition) {
+        | Some(span) =>
+          let position = {line: span.source.startLine, col: span.source.startCol}
+          suppressedOutputScrolls := 2
+          Signal.set(activeLine, position.line)
+          Signal.set(cursorSourcePosition, Some(position))
+          Browser.focusSourcePosition(Signal.peek(source), position)
+        | None => ()
+        }
+      | _ => ()
+      }
     }
 
     let currentConfig = (): CompilerApi.config => {
@@ -963,7 +1153,12 @@ module App = {
 
     Effect.run(() => {
       switch Signal.get(activeOutputSpan) {
-      | Some(span) => Browser.scrollDebugSpanIntoView(span.id)
+      | Some(span) =>
+        if suppressedOutputScrolls.contents > 0 {
+          suppressedOutputScrolls := suppressedOutputScrolls.contents - 1
+        } else {
+          Browser.scrollDebugSpanIntoView(span.id)
+        }
       | None => ()
       }
       None
@@ -1066,9 +1261,35 @@ module App = {
             <div class="result-meta">
               {Node.signalText(() => resultSummary(Signal.get(compileResult)))}
             </div>
-            <pre id="debug-output" class="output">
-              {Node.signalFragment(outputNodes)}
-            </pre>
+            <div
+              class="output-shell"
+              style={() =>
+                outputShellStyle(Signal.get(outputScrollTop), Signal.get(outputScrollLeft))
+              }
+            >
+              <pre id="debug-output" class="output">
+                {Node.signalFragment(outputNodes)}
+              </pre>
+              <textarea
+                id="debug-cursor"
+                class="output-cursor"
+                value={ReactiveProp.reactive(outputText)}
+                wrap="off"
+                spellcheck=false
+                onScroll={event => {
+                  Signal.set(outputScrollTop, Browser.eventScrollTop(event))
+                  Signal.set(outputScrollLeft, Browser.eventScrollLeft(event))
+                }}
+                onInput={event => {
+                  Browser.restoreEventValue(event, Signal.peek(outputText))
+                  focusSourceFromOutputEvent(event)
+                }}
+                onClick={focusSourceFromOutputEvent}
+                onMouseUp={focusSourceFromOutputEvent}
+                onKeyDown={Browser.preventOutputEdit}
+                onKeyUp={focusSourceFromOutputEvent}
+              />
+            </div>
             <Problems compileResult />
           </div>
           <SettingsPanel

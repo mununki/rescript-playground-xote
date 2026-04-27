@@ -225,6 +225,7 @@ button {
   min-height: 0;
   display: grid;
   grid-template-columns: var(--gutter-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   background: var(--playground-panel);
 }
@@ -270,13 +271,15 @@ button {
   grid-column: 2;
   grid-row: 1;
   position: relative;
+  align-self: start;
   z-index: 1;
   min-width: 100%;
   width: max-content;
-  min-height: 100%;
+  height: max-content;
+  min-height: max-content;
   margin: 0;
   padding: var(--editor-padding-y) var(--editor-padding-x);
-  overflow: hidden;
+  overflow: visible;
   white-space: pre;
   color: var(--gray-30);
   background: transparent;
@@ -407,21 +410,63 @@ button {
 }
 
 .output,
+.output-cursor,
 .problems-output {
   margin: 0;
-  overflow: auto;
   white-space: pre;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.55;
+  tab-size: 2;
+}
+
+.output-cursor,
+.problems-output {
+  overflow: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--playground-scrollbar-thumb) var(--playground-scrollbar-track);
 }
 
+.output-shell {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--playground-panel);
+}
+
 .output {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  min-width: 100%;
+  width: max-content;
+  height: max-content;
   padding: 18px;
+  overflow: visible;
   color: var(--playground-text-primary);
   background: var(--playground-panel);
+  pointer-events: none;
+  transform: translate(var(--output-scroll-x, 0px), var(--output-scroll-y, 0px));
+}
+
+.output-cursor {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: 0;
+  outline: 0;
+  padding: 18px;
+  color: rgba(255, 255, 255, 0.01);
+  -webkit-text-fill-color: rgba(255, 255, 255, 0.01);
+  background: transparent;
+  caret-color: var(--orange);
+  cursor: text;
+  overflow-wrap: normal;
 }
 
 .output-line {
@@ -430,6 +475,10 @@ button {
   padding: 0 4px;
   margin: 0 -4px;
   border-radius: 3px;
+}
+
+.output-line-mapped {
+  cursor: text;
 }
 
 .output-line-active {
